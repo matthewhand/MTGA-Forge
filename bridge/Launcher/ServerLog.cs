@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Text;
 using System.Text.RegularExpressions;
@@ -8,28 +9,60 @@ namespace MtgaForgeLauncher
     /// <summary>Follows the Forge server's log file and turns its connection events into plain sentences.</summary>
     sealed class ServerLog
     {
+        const int BytesPerPoll = 64 * 1024;
+        const int MaxLineBytes = 64 * 1024;
         readonly string path;
-        long pos;
+        readonly byte[] readBuffer = new byte[BytesPerPoll];
+        readonly byte[] lineBuffer = new byte[MaxLineBytes];
+        long position;
+        long lastLength;
+        int lineLength;
+        bool oversizedLine;
 
         public ServerLog(string path) { this.path = path; }
 
-        /// <summary>New raw lines since the last call.</summary>
+        /// <summary>Returns complete, nonempty UTF-8 lines. Later polls drain any unread backlog.</summary>
         public string[] ReadNew()
         {
-            if (!File.Exists(path)) return new string[0];
+            if (!File.Exists(path)) return Array.Empty<string>();
             try
             {
                 using (var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
                 {
-                    if (fs.Length <= pos) return new string[0];
-                    fs.Position = pos;
-                    var buf = new byte[fs.Length - pos];
-                    int n = fs.Read(buf, 0, buf.Length);
-                    pos += n;
-                    return Encoding.UTF8.GetString(buf, 0, n).Split(new[] { '\n' }, StringSplitOptions.RemoveEmptyEntries);
+                    long length = fs.Length;
+                    // An observed shrink starts a new log, even if a backlog kept position below its new length.
+                    if (length < lastLength)
+                    {
+                        position = 0;
+                        lineLength = 0;
+                        oversizedLine = false;
+                    }
+                    lastLength = length;
+                    if (length == position) return Array.Empty<string>();
+                    fs.Position = position;
+                    int count = fs.Read(readBuffer, 0, (int)Math.Min(readBuffer.Length, length - position));
+                    position += count;
+
+                    var lines = new List<string>();
+                    for (int i = 0; i < count; i++)
+                    {
+                        byte value = readBuffer[i];
+                        if (value == '\n')
+                        {
+                            if (lineLength > 0 && lineBuffer[lineLength - 1] == '\r') lineLength--;
+                            if (!oversizedLine && lineLength > 0)
+                                lines.Add(Encoding.UTF8.GetString(lineBuffer, 0, lineLength));
+                            lineLength = 0;
+                            oversizedLine = false;
+                        }
+                        else if (lineLength < MaxLineBytes) lineBuffer[lineLength++] = value;
+                        else oversizedLine = true; // Drop the entire overlong record through its LF.
+                    }
+                    return lines.ToArray();
                 }
             }
-            catch { return new string[0]; }
+            catch (IOException) { return Array.Empty<string>(); }
+            catch (UnauthorizedAccessException) { return Array.Empty<string>(); }
         }
 
         /// <summary>A player-facing sentence for a log line, or null when the line is not one of the events worth showing.</summary>
