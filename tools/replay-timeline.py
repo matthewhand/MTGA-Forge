@@ -89,10 +89,12 @@ def verify(folder):
     first = next((e.get("seat") for e in events if e["type"] == "turn" and e.get("turn") == 1), None)
     if first != final["startingSeat"]:
         raise ValueError("first observed turn does not match the terminal starting seat")
-    return {"attempt": identity, "capture": CAPTURE, "view": "timeline",
-            "events": len(events), "sourceSha256": source_hash,
-            "result": final["result"], "startingSeat": final["startingSeat"],
-            "winnerSeat": final.get("winnerSeat")}, events
+    summary = {"attempt": identity, "capture": CAPTURE, "view": "timeline",
+               "events": len(events), "sourceSha256": source_hash,
+               "result": final["result"], "startingSeat": final["startingSeat"]}
+    if final["result"] == "win":
+        summary["winnerSeat"] = final["winnerSeat"]
+    return summary, events
 
 
 def main():
@@ -105,11 +107,13 @@ def main():
     show.add_argument("--step", type=int, default=1, help="first sequence to show (one-based)")
     show.add_argument("--limit", type=int, default=20, help="number of actions to show (1-100)")
     args = parser.parse_args()
+    if args.command == "show" and (args.step < 1 or not 1 <= args.limit <= 100):
+        show.error("step must be positive and limit must be between 1 and 100")
     try:
         info, events = verify(args.attempt_directory)
         if args.command == "show":
-            if not 1 <= args.step <= len(events) or not 1 <= args.limit <= 100:
-                parser.error("step must be in the capture and limit must be between 1 and 100")
+            if args.step > len(events):
+                show.error("step must be in the capture")
             info["actions"] = events[args.step - 1:args.step - 1 + args.limit]
         print(json.dumps(info, ensure_ascii=True))
         return 0

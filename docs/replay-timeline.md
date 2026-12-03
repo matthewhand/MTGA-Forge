@@ -11,3 +11,6 @@ The commands validate the receipt, source hashes and offsets, action sequence,
 terminal outcome and starting seat before emitting JSON. The action timeline
 reports recorded events only. Full board state and seat-visible information
 would require a separate recording format.
+
+The window can contain fewer actions at the end of a capture. A win includes
+\`winnerSeat\` in its summary. A draw omits that field.
