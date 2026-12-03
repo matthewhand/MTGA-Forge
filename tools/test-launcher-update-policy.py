@@ -8,7 +8,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import tempfile
-from threading import Thread
+from threading import Lock, Thread
 
 
 def probe(exe, root, name, offline, disabled, manifest_url):
@@ -36,10 +36,16 @@ def main():
     args = parser.parse_args()
     real = args.launcher.resolve(strict=True)
     seen = []
+    seen_lock = Lock()
+
+    def received_requests():
+        with seen_lock:
+            return list(seen)
 
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
-            seen.append(self.path)
+            with seen_lock:
+                seen.append(self.path)
             if self.path == "/update.json":
                 body = b"{}"
             elif self.path == "/update.json.sig":
@@ -80,10 +86,12 @@ def main():
                     ("private", False, True, "upstream updates disabled."),
                 ):
                     log = probe(exe, root, name, offline, disabled, url)
-                    assert not seen, f"{name}: unexpected update request {seen}"
+                    requests = received_requests()
+                    assert not requests, f"{name}: unexpected update requests {requests}"
                     assert "Update check skipped: " + reason in log, name
                 log = probe(exe, root, "online", False, False, url)
-                assert seen == ["/update.json", "/update.json.sig"], seen
+                requests = received_requests()
+                assert requests == ["/update.json", "/update.json.sig"], requests
                 assert "signature is not valid" in log, log
             finally:
                 server.shutdown()
