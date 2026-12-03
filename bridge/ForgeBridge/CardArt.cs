@@ -118,14 +118,17 @@ namespace ForgeBridge
             return m.Success ? m.Groups[1].Value : null;
         }
 
-        /// <summary>Hook for the event-art fallback (Core patch): the path to use when the client has no art for this event.</summary>
+        /// <summary>Artwork for events shown on the Home billboard.</summary>
+        public static string HomeEventArtPath(string current, Wizards.MDN.EventContext ctx) => EventArt(current, ctx, "", false, home: true);
+
+        /// <summary>Hook for the Play blade event-art fallback.</summary>
         public static string EventArtPath(string current, Wizards.MDN.EventContext ctx) => EventArt(current, ctx, "", false);
 
         /// <summary>Same for the event page's full-size background (a soft composite, see the art server).</summary>
         public static string EventBackgroundPath(string current, Wizards.MDN.EventContext ctx) => EventArt(current, ctx, "-bg", true);
 
         /// <param name="replace">true: also replace art the client found (the background lookup answers a default image for unknown events).</param>
-        private static string EventArt(string current, Wizards.MDN.EventContext ctx, string suffix, bool replace)
+        private static string EventArt(string current, Wizards.MDN.EventContext ctx, string suffix, bool replace, bool home = false)
         {
             if (replace && Port <= 0) return current;
             string name = null;
@@ -135,6 +138,11 @@ namespace ForgeBridge
                 var project = ProjectTileArt.LoadEvent(name);
                 if (project != null) return project;
                 if (!string.IsNullOrEmpty(current)) return current;
+                if (home && !string.IsNullOrEmpty(name))
+                {
+                    var recent = ProjectTileArt.LoadRecent();
+                    if (recent != null) return recent;
+                }
             }
             if (Port <= 0) return current;
             string prefix = name == null ? null : name.StartsWith("QuickDraft_", StringComparison.Ordinal) ? "QuickDraft_"

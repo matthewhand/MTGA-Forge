@@ -148,7 +148,7 @@ try {
         $homeArt = Join-Path $root 'project-assets\home'
     }
     $env:MTGAFORGE_PACKAGED_HOME_ART = $homeArt
-    $env:MTGAFORGE_PACKAGED_TILE_ART = Join-Path (Split-Path $PSScriptRoot -Parent) 'patcher\forge-logo.png'
+    $env:MTGAFORGE_PACKAGED_TILE_ART = $BootLogo
     $jargs = @("-Dmtga.data=`"$dataDir`"", "-Dmtga.name=`"$Name`"", "-Dmtga.fdport=$($ports[1])", "-Dmtga.artport=$($ports[2])") + $p2pArgs + @('-cp', "`"$ServerCp`"", 'forge.mtga.ForgeMtgaMain', "`"$GuiDir`"", "`"$client`"", "$($ports[0])")
     Write-Host "Starting the Forge server (log: $serverLog)"
     $server = Start-Process $JavaExe -ArgumentList $jargs -WorkingDirectory $GuiDir -RedirectStandardOutput $serverLog -RedirectStandardError "$serverLog.err" -PassThru -WindowStyle Hidden
