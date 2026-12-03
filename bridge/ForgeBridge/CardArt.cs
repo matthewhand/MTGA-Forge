@@ -138,6 +138,7 @@ namespace ForgeBridge
                 var project = ProjectTileArt.LoadEvent(name);
                 if (project != null) return project;
                 if (!string.IsNullOrEmpty(current)) return current;
+                // Keep empty Home slots empty. The local logo belongs to a real event.
                 if (home && !string.IsNullOrEmpty(name))
                 {
                     var recent = ProjectTileArt.LoadRecent();
