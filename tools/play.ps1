@@ -32,7 +32,8 @@ if (-not $NoBuild) {
 $cp = (Get-Content "$root\tools\cp.txt" -Raw).Trim() + ";$root\forge\forge-gui-mtga\target\classes"
 $guiDir = "$root\forge\forge-gui"
 $serverLog = "$root\tools\capture\server-$stamp.log"
-$javaArgs = @("-Dmtga.capture=`"$cap`"")
+$dataDir = Join-Path $root 'data'
+$javaArgs = @("-Dmtga.data=`"$dataDir`"", "-Dmtga.capture=`"$cap`"")
 if ($Duel) { $javaArgs += "-Dmtga.deck=$Deck" }
 if ($Rig) { $javaArgs += "-Dmtga.rig=$Rig" }
 if ($AiDeck) { $javaArgs += "-Dmtga.aideck=`"$AiDeck`"" }
@@ -47,6 +48,8 @@ for ($i = 0; $i -lt 90; $i++) {
 }
 if (-not $ok) { Write-Host 'Server did not start; see' $serverLog; Stop-Process -Id $java.Id -Force; exit 1 }
 
+$env:FORGEBRIDGE_DATA = $dataDir
+$env:MTGAFORGE_PACKAGED_HOME_ART = Join-Path $root 'project-assets\home'
 $env:FORGEBRIDGE_MODE = if ($Duel) { 'duel' } else { 'menu' }
 Remove-Item Env:FORGEBRIDGE_CLICKS, Env:FORGEBRIDGE_SHOTS -ErrorAction SilentlyContinue
 if (Test-Path $log) { Remove-Item $log -Force }

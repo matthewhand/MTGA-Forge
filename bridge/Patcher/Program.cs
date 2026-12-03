@@ -159,6 +159,8 @@ foreach (var name in new[] { "GetBillboardImagePath", "GetBladeImagePath", "GetB
     Console.WriteLine("patched ClientEventDefinitionList." + name + "(EventContext) -> ForgeBridge.CardArt.EventArtPath");
 }
 
+HomeCarouselPatch.Apply(core, bridge);
+
 //   6c. SettingsMenu.Open: before every return, ForgeBridge.SettingsTweaks.Apply(this) (no log out, no privacy entries, trimmed Account)
 var tweaks = core.ImportReference(bridge.GetType("ForgeBridge.SettingsTweaks").Methods.Single(m => m.Name == "Apply"));
 var settingsOpen = core.GetType("SettingsMenu").Methods.Single(m => m.Name == "Open");
