@@ -48,14 +48,16 @@ namespace MtgaForgeLauncher
 
         // ------------------------------------------------------------------------------------------ the update list
         /// <summary>The latest release, or null (error says why: offline, no update list yet, a bad signature).</summary>
-        public static UpdateRelease Fetch(string userAgent, out string error, out bool missing)
+        public static UpdateRelease Fetch(string userAgent, out string error, out bool missing, Func<bool> stillCurrent)
         {
             error = ""; missing = false;
             try
             {
+                if (!stillCurrent()) return null;
                 string url = ManifestUrl;
                 if (!Allowed(url)) { error = "the update address is not https: " + url; return null; }
                 byte[] json = Get(url, userAgent);
+                if (!stillCurrent()) return null;
                 string sig = Encoding.ASCII.GetString(Get(url + ".sig", userAgent)).Trim();
                 if (!SignatureValid(json, sig)) { error = "the update list's signature is not valid (it was not made by the MTGA Forge release key)"; return null; }
                 return Parse(json);

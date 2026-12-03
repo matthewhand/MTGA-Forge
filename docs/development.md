@@ -14,6 +14,10 @@ The things that are hard to learn from the code alone: how the client consumes g
 | Online play | `forge.mtga.peer`, `coordinator/` | Pairing, relay, draft tables, results, rank, mastery, quests, friends |
 | Formats | queues and deck formats | Standard, Pioneer, Modern, Legacy, Vintage, Pauper, Premodern, Brawl, Commander, Momir Basic, the Archenemy event |
 
+## Launcher update checks in private sessions
+
+The launcher's Offline setting skips upstream update checks and limits play to local modes. For a private LAN setup that still needs matchmaking through its own coordinator, set MTGAFORGE_DISABLE_UPDATES=1 in the environment before starting the launcher. The environment setting only controls the launcher update checks. Configure the existing coordinator argument separately when starting LAN play. The regular online launcher continues to verify update package signatures. Switching to Offline dismisses the old update offer and stops follow-up requests after any request already underway. The mode selector is locked while an explicitly selected update installs.
+
 ## How the client consumes game state
 
 The client is thin: it renders `GameStateMessage`s and answers prompts. The server does all the rules. What it needs from us:

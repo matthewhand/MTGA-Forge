@@ -60,12 +60,15 @@ namespace MtgaForgeLauncher
         readonly Dispatcher ui = Application.Current.Dispatcher;
         readonly Settings settings = new Settings();
         readonly string tools;
+        readonly bool checkUpdates;
+        readonly bool privateUpdates;
+        volatile int updateGeneration;
         readonly Dictionary<string, long> sizes = new Dictionary<string, long>();
         readonly List<string> log = new List<string>();
         readonly DispatcherTimer logTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(700) };
         ScriptRunner runner;
         ServerLog serverLog;
-        bool busy, editing;
+        bool busy, editing, installingUpdate;
         string packageProblem;
 
         /// <summary>False for --probe runs, which must not touch the saved settings.</summary>
@@ -108,6 +111,9 @@ namespace MtgaForgeLauncher
         public MainViewModel(bool demo, string folderOverride = null)
         {
             tools = Path.Combine(FindRoot(), "tools");
+            checkUpdates = !demo;
+            privateUpdates = string.Equals(Environment.GetEnvironmentVariable("MTGAFORGE_DISABLE_UPDATES"),
+                "1", StringComparison.Ordinal);
             // a known update comes first: the game is prepared and started only with the newest tools (players on other versions can't meet online)
             PrepareCommand = new RelayCommand(Prepare, () => !busy && !updateReady && (stage == Stage.NeedPrepare || stage == Stage.Problem) && HasSource && folderProblem == "");
             StartCommand = new RelayCommand(Start, () => !busy && !updateReady && stage == Stage.Ready);
@@ -128,7 +134,8 @@ namespace MtgaForgeLauncher
             if (demo) return;
             packageProblem = PackageProblem(PackageRoot);
             if (packageProblem != null) { ShowProblem("MTGA Forge can't run from here", packageProblem); return; }
-            RefreshFirewall(); ui.BeginInvoke(DispatcherPriority.ApplicationIdle, (Action)CheckForUpdate);
+            RefreshFirewall();
+            ScheduleUpdateCheck();
             Task.Run(() => MtgaLocator.Find()).ContinueWith(t =>
             {
                 var found = t.IsFaulted ? new List<string>() : t.Result;
@@ -194,7 +201,23 @@ namespace MtgaForgeLauncher
 
         public bool HasSource { get { return selectedSource != null; } }
         public string Name { get { return name; } set { Set(ref name, value); } }
-        public bool Offline { get { return offline; } set { if (Set(ref offline, value)) Raise("OnlineEnabled"); } }
+        public bool Offline
+        {
+            get { return offline; }
+            set
+            {
+                if (!Set(ref offline, value)) return;
+                Raise("OnlineEnabled");
+                Raise("PlayHelp");
+                updateGeneration++;
+                pendingRelease = null;
+                pendingParts = null;
+                updateUrl = "";
+                UpdateReady = false;
+                UpdateAvailable = false;
+                ScheduleUpdateCheck();
+            }
+        }
         public bool UpdateAvailable { get { return updateAvailable; } private set { if (Set(ref updateAvailable, value)) Raise("UpdateLinkVisible"); } }
         /// <summary>A signed update can be installed from here (the banner's Update now button; Start waits for it).</summary>
         public bool UpdateReady { get { return updateReady; } private set { if (Set(ref updateReady, value)) { Raise("UpdateLinkVisible"); CommandManager.InvalidateRequerySuggested(); } } }
@@ -213,7 +236,7 @@ namespace MtgaForgeLauncher
         public bool CanUninstall { get { return !busy && stage != Stage.Running && stage != Stage.Preparing && stage != Stage.Checking; } }
         public string CurrentSource { get { return SourcePath; } }
         public bool IsRunning { get { return stage == Stage.Running; } }
-        public bool CanEditFields { get { return stage != Stage.Running && stage != Stage.Preparing && stage != Stage.Checking; } }
+        public bool CanEditFields { get { return !installingUpdate && stage != Stage.Running && stage != Stage.Preparing && stage != Stage.Checking; } }
         public string PrepareLabel { get { return stage == Stage.Problem ? "Try again" : "Prepare my game"; } }
 
         public string PillText
@@ -519,17 +542,33 @@ namespace MtgaForgeLauncher
         /// On start: the latest release's signed update list (GitHub). A newer release shows "Update now" and holds Prepare / Start
         /// until it is installed. Without a usable list (offline, a release from before auto-update) the old website check shows a link.
         /// </summary>
-        void CheckForUpdate()
+        bool ShouldCheckUpdates { get { return checkUpdates && !offline && !privateUpdates; } }
+
+        void ScheduleUpdateCheck()
         {
+            if (!checkUpdates) return;
+            if (!ShouldCheckUpdates)
+            {
+                Log("Update check skipped: " + (offline ? "Offline mode." : "upstream updates disabled."));
+                return;
+            }
+            int generation = updateGeneration;
+            ui.BeginInvoke(DispatcherPriority.ApplicationIdle, (Action)(() => CheckForUpdate(generation)));
+        }
+
+        void CheckForUpdate(int generation)
+        {
+            if (!ShouldCheckUpdates || generation != updateGeneration) return;
             DateTimeOffset built; string commit;
             if (!UpdateChecker.OwnVersion(PackageRoot, out built, out commit)) { Log("Update check skipped: this is a development copy."); return; }
             Log("Update check: this package is commit " + commit + ", built " + built.ToString("yyyy-MM-dd HH:mm") + ". Asking " + Updater.ManifestUrl);
             string error = ""; bool missing = false;
             string ua = "MTGA-Forge-Launcher/" + commit;
-            Task.Run(() => Updater.Fetch(ua, out error, out missing)).ContinueWith(t => ui.BeginInvoke((Action)(() =>
+            Task.Run(() => Updater.Fetch(ua, out error, out missing, () => generation == updateGeneration)).ContinueWith(t => ui.BeginInvoke((Action)(() =>
             {
+                if (!ShouldCheckUpdates || generation != updateGeneration) return;
                 var r = t.Result;
-                if (r == null) { Log("Update check: no update list (" + error + ")" + (missing ? ", asking the website instead." : ". You can still play.")); if (missing) CheckWebsite(built, commit); return; }
+                if (r == null) { Log("Update check: no update list (" + error + ")" + (missing ? ", asking the website instead." : ". You can still play.")); if (missing) CheckWebsite(built, commit, generation); return; }
                 if (r.BuiltAt <= built.AddMinutes(1)) { Log("Update check: you have the latest version (" + r.Version + ")."); return; }
                 var parts = Updater.Changed(r, PackageRoot);
                 long size = parts.Sum(p => p.Size);
@@ -545,8 +584,10 @@ namespace MtgaForgeLauncher
         /// <summary>Downloads and installs the pending update; restarts the launcher when its own files changed.</summary>
         void InstallUpdate()
         {
-            if (busy || pendingRelease == null) return;
+            if (busy || !ShouldCheckUpdates || pendingRelease == null) return;
             busy = true;
+            installingUpdate = true;
+            Raise("CanEditFields");
             CommandManager.InvalidateRequerySuggested();
             var r = pendingRelease; var parts = pendingParts;
             string root = PackageRoot, ua = "MTGA-Forge-Launcher/" + r.Commit;
@@ -555,6 +596,8 @@ namespace MtgaForgeLauncher
             Task.Run(() => Updater.Install(r, parts, root, ua, progress)).ContinueWith(t => ui.BeginInvoke((Action)(() =>
             {
                 busy = false;
+                installingUpdate = false;
+                Raise("CanEditFields");
                 if (t.IsFaulted)
                 {
                     string why = t.Exception.GetBaseException().Message;
@@ -578,11 +621,13 @@ namespace MtgaForgeLauncher
         }
 
         /// <summary>The website's latest.json (releases from before auto-update): a link to the download, nothing installed.</summary>
-        void CheckWebsite(DateTimeOffset built, string commit)
+        void CheckWebsite(DateTimeOffset built, string commit, int generation)
         {
+            if (!ShouldCheckUpdates || generation != updateGeneration) return;
             string error = "";
-            Task.Run(() => UpdateChecker.Fetch(commit, out error)).ContinueWith(t => ui.BeginInvoke((Action)(() =>
+            Task.Run(() => UpdateChecker.Fetch(commit, out error, () => generation == updateGeneration)).ContinueWith(t => ui.BeginInvoke((Action)(() =>
             {
+                if (!ShouldCheckUpdates || generation != updateGeneration) return;
                 var u = t.Result;
                 if (u == null) { Log("Update check: the website could not be reached (" + error + "). Nothing is needed."); return; }
                 if (!u.Released.HasValue) { Log("Update check: no release is listed yet."); return; }
@@ -596,6 +641,7 @@ namespace MtgaForgeLauncher
 
         void OpenUpdate()
         {
+            if (!ShouldCheckUpdates) return;
             Uri uri;
             if (!Uri.TryCreate(updateUrl, UriKind.Absolute, out uri) || uri.Scheme != Uri.UriSchemeHttps) { Log("Update link ignored (not an https address): " + updateUrl); return; }
             try { System.Diagnostics.Process.Start(uri.AbsoluteUri); } catch (Exception e) { Log("Could not open the browser: " + e.Message); }

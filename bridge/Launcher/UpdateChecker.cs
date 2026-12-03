@@ -39,11 +39,12 @@ namespace MtgaForgeLauncher
         /// The latest release, or null when the website can't be reached (<c>error</c> says why). Two tries: the first HTTPS request of
         /// a cold .NET Framework process (proxy auto-detection, TLS) sometimes outlasts a short timeout while the game check starts.
         /// </summary>
-        public static UpdateInfo Fetch(string ownCommit, out string error)
+        public static UpdateInfo Fetch(string ownCommit, out string error, Func<bool> stillCurrent)
         {
             error = "";
             for (int attempt = 1; attempt <= 2; attempt++)
             {
+                if (!stillCurrent()) return null;
                 var info = FetchOnce(ownCommit, out error);
                 if (info != null) return info;
                 if (attempt == 1) System.Threading.Thread.Sleep(2000);
