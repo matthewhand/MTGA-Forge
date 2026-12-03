@@ -74,12 +74,13 @@ namespace ForgeBridge
         }
 
         /// <summary>Hook (AssetLoader.HaveAsset/ReleaseAsset/AddReferenceCount): the path is one of ours, not a bundle asset.</summary>
-        public static bool Owns(string path) => ArtId(path) != 0 || EventSet(path) != null || CosmeticIcons.Owns(path);
+        public static bool Owns(string path) => (Port > 0 && (ArtId(path) != 0 || EventSet(path) != null)) || CosmeticIcons.Owns(path);
 
         /// <summary>Hook (AssetLoader.AcquireAsset&lt;T&gt;): the texture for one of our paths, null for any other path.</summary>
         public static UnityEngine.Object Acquire(string path)
         {
             if (CosmeticIcons.Owns(path)) return CosmeticIcons.Acquire(path);
+            if (Port <= 0) return null;
             string set = EventSet(path);
             if (set != null) return EventSprite(set);
             int id = ArtId(path);
@@ -125,7 +126,7 @@ namespace ForgeBridge
         /// <param name="replace">true: also replace art the client found (the background lookup answers a default image for unknown events).</param>
         private static string EventArt(string current, Wizards.MDN.EventContext ctx, string suffix, bool replace)
         {
-            if (!replace && !string.IsNullOrEmpty(current)) return current;
+            if (Port <= 0 || (!replace && !string.IsNullOrEmpty(current))) return current;
             string name = null;
             try { name = ctx?.PlayerEvent?.EventUXInfo?.PublicEventName; } catch (Exception) { }
             string prefix = name == null ? null : name.StartsWith("QuickDraft_", StringComparison.Ordinal) ? "QuickDraft_"
