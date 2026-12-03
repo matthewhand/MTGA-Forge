@@ -29,6 +29,22 @@ $jar = Join-Path $FixtureRoot 'engine.jar'
 $core = Join-Path $FixtureRoot 'Core.dll.orig'
 'fixture engine' | Set-Content -LiteralPath $jar
 'fixture core' | Set-Content -LiteralPath $core
+$missingJar = Join-Path $FixtureRoot 'missing-engine.jar'
+$missingCore = Join-Path $FixtureRoot 'missing-Core.dll.orig'
+foreach ($case in @(
+    @{ Engine = $missingJar; Core = $core; Expected = 'Engine JAR required for build provenance is missing:' }
+    @{ Engine = $jar; Core = $missingCore; Expected = 'Original client assembly required for build provenance is missing:' }
+)) {
+    $message = $null
+    try {
+        Get-ForgeBuildProvenance $repo (Join-Path $repo 'forge') $case.Engine $case.Core | Out-Null
+    } catch {
+        $message = $_.Exception.Message
+    }
+    if (-not $message -or -not $message.StartsWith($case.Expected)) {
+        throw "Expected missing provenance artifact error '$($case.Expected)'."
+    }
+}
 $info = Get-ForgeBuildProvenance $repo (Join-Path $repo 'forge') $jar $core
 $serialized = $info | ConvertTo-Json -Depth 6 | ConvertFrom-Json
 Assert-Equal $serialized.forge.checkoutCommit $null 'unavailable companion checkout serializes as JSON null'
