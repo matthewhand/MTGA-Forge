@@ -188,6 +188,11 @@ try {
         }
         Start-Sleep -Seconds 1
     }
+    $clientExitCode = $clientProc.ExitCode
+    if ($clientExitCode -ne 0) {
+        Write-Host "MTGA exited unexpectedly (exit code $clientExitCode)." -ForegroundColor Red
+        exit 1
+    }
     Write-Host 'MTGA closed.'
 } finally {
     # detailed logs are on by default: blank the personal data in the game's log files so they are safe to attach to a bug report
