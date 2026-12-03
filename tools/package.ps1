@@ -87,7 +87,7 @@ Run "$jdk\bin\jlink.exe" @('--add-modules', $all, '--strip-debug', '--no-header-
 Write-Host "   runtime $([int]((Get-ChildItem "$Out\runtime" -Recurse -File | Measure-Object Length -Sum).Sum / 1MB)) MB"
 
 # ---- scripts + docs
-foreach ($f in 'launcher.ps1', 'forge-patch.ps1', 'layout.ps1', 'redact-log.ps1', 'verify.ps1', 'check-package.ps1') { Copy-Item "$root\tools\$f" "$Out\tools" }
+foreach ($f in 'launcher.ps1', 'forge-patch.ps1', 'layout.ps1', 'redact-log.ps1', 'verify.ps1', 'verify.guards.ps1', 'check-package.ps1') { Copy-Item "$root\tools\$f" "$Out\tools" }
 New-Item -ItemType Directory -Force "$Out\tools\decks" | Out-Null
 Copy-Item "$root\tools\decks\modern-import-test.txt" "$Out\tools\decks"     # verify.ps1 fixture (fd-import)
 Copy-Item "$root\tools\dist\README.txt" $Out

@@ -465,4 +465,4 @@ foreach ($n in $names) {
     Write-Host "   ok ($([int]$sw.Elapsed.TotalSeconds) s) $detail"
 }
 Save-State
-Write-Host "PATCH OK: $Target  (verify: powershell -NoProfile -File $PSScriptRoot\verify.ps1 -Client `"$Target`"; decks/data dir defaults to $(Split-Path $Target -Parent)\data)"
+Write-Host "PATCH OK: $Target  (verify: powershell -NoProfile -File $PSScriptRoot\verify.ps1 -Only <recipe> -Client `"$Target`"; isolated data/evidence under <Out>)"
