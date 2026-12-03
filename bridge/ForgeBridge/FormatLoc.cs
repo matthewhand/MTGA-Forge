@@ -1,4 +1,6 @@
+using System;
 using System.Collections.Generic;
+using System.Text.RegularExpressions;
 using Core.Code.Localization;
 using Wizards.Mtga;
 using Wotc.Mtga.Loc;
@@ -13,6 +15,16 @@ namespace ForgeBridge
     /// </summary>
     public sealed class FormatLoc : IClientLocProvider
     {
+        private static string ProjectSupportUrl()
+        {
+            string repository = Environment.GetEnvironmentVariable("MTGAFORGE_REPOSITORY");
+            if (string.IsNullOrEmpty(repository) ||
+                !Regex.IsMatch(repository, @"\A[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9_.-]{1,100}\z"))
+                return "https://mtgaforge.com";
+            string project = repository.Substring(repository.IndexOf('/') + 1);
+            return project == "." || project == ".." ? "https://mtgaforge.com" : "https://github.com/" + repository;
+        }
+
         private static readonly Dictionary<string, string> Text = new Dictionary<string, string>
         {
             // the direct challenge screen's deck types are rebuilt by ChallengeSlots: Standard / Pioneer / Modern / Legacy / Vintage / Pauper / Premodern / Brawl / Historic / Timeless
@@ -39,7 +51,6 @@ namespace ForgeBridge
             { "MainNav/DeckFormat/Momir", "Momir Basic" },
             { "MainNav/DeckFormat/Draft", "Draft" },
             { "MainNav/DeckFormat/Ambiguous", "All cards" },
-            { "MainNav/Settings/ReportABug/Support_URL", "https://mtgaforge.com" },
             { "MainNav/Profile/Tabs/OverviewTab", "Overview" },
             { "MainNav/Profile/Tabs/CustomizationTab", "Customization" },
             { "MainNav/Profile/Tabs/FavoriteStores", "Favorite Stores" },
@@ -221,8 +232,17 @@ namespace ForgeBridge
             return loc != null;
         }
 
-        private static bool TryGet(string key, out string loc) => Text.TryGetValue(key, out loc) || TryDraft(key, out loc) || TryQueue(key, out loc) || TryWins(key, out loc) || TryArchenemy(key, out loc)
-            || TryMastery(key, out loc);
+        private static bool TryGet(string key, out string loc)
+        {
+            if (key == "MainNav/Settings/ReportABug/Support_URL")
+            {
+                loc = ProjectSupportUrl();
+                return true;
+            }
+
+            return Text.TryGetValue(key, out loc) || TryDraft(key, out loc) || TryQueue(key, out loc)
+                || TryWins(key, out loc) || TryArchenemy(key, out loc) || TryMastery(key, out loc);
+        }
 
         private const string TrackTitle = "MainNav/BattlePass/BattlePass_";
         private const string MasteryKind = "Forge/Mastery/Kind_";

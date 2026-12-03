@@ -14,10 +14,13 @@
 param(
     [string]$Out = '',
     [string]$ManagedDir = '',
+    [string]$TileAssetBaseUrl = '',
     [switch]$BuildServer,
     [switch]$Zip
 )
 $ErrorActionPreference = 'Stop'
+. "$PSScriptRoot\project-origin.ps1"
+$assetBase = ConvertTo-ForgeAssetBase $TileAssetBaseUrl
 $root = (Resolve-Path "$PSScriptRoot\..").Path
 if (-not $Out) { $Out = "$root\dist\MTGA-Forge" }
 if (-not $ManagedDir) { $ManagedDir = "$root\client-fresh\MTGA_Data\Managed" }
@@ -90,11 +93,19 @@ Write-Host "   runtime $([int]((Get-ChildItem "$Out\runtime" -Recurse -File | Me
 foreach ($f in 'launcher.ps1', 'forge-patch.ps1', 'layout.ps1', 'redact-log.ps1', 'verify.ps1', 'check-package.ps1') { Copy-Item "$root\tools\$f" "$Out\tools" }
 New-Item -ItemType Directory -Force "$Out\tools\decks" | Out-Null
 Copy-Item "$root\tools\decks\modern-import-test.txt" "$Out\tools\decks"     # verify.ps1 fixture (fd-import)
+Copy-Item "$root\tools\project-origin.ps1" "$Out\tools"
 Copy-Item "$root\tools\dist\README.txt" $Out
 Copy-Item "$root\forge\LICENSE" "$Out\LICENSE-Forge.txt"
 $rev = (git -C $root rev-parse --short HEAD).Trim()
-[ordered]@{ name = 'MTGA-Forge'; commit = $rev; builtAt = (Get-Date -Format o); compiledAgainst = (Get-Item "$ManagedDir\Core.dll.orig").Length } |
-    ConvertTo-Json | Set-Content "$Out\dist.json" -Encoding utf8
+$provenance = Get-ForgeBuildProvenance -Wrapper $root -Forge "$root\forge" -EngineJar "$Out\server\lib\forge-gui-mtga.jar" -OriginalCore "$ManagedDir\Core.dll.orig"
+[ordered]@{
+    name = 'MTGA-Forge'
+    commit = $rev
+    builtAt = (Get-Date -Format o)
+    compiledAgainst = (Get-Item "$ManagedDir\Core.dll.orig").Length
+    provenance = $provenance
+    branding = [ordered]@{ repository = $provenance.wrapper.repository; tileAssetBaseUrl = $assetBase }
+} | ConvertTo-Json -Depth 6 | Set-Content "$Out\dist.json" -Encoding utf8
 Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue
 
 Write-Host '== auto-update parts'
