@@ -140,11 +140,17 @@ foreach (var (name, result) in new[] { ("HaveAsset", (bool?)true), ("AddReferenc
 }
 
 //   6b. ClientEventDefinitionList.GetBillboardImagePath/GetBladeImagePath/GetBackgroundImagePath(assetLookupSystem, EventContext):
-//      events without art in the client (quick drafts) get "forge-event-art/<SET>.jpg" (CardArt.EventArtPath), served by the art server.
+//      Home billboards have a local project fallback. Blade and background artwork use the event-art service.
+var homeEventArtPath = core.ImportReference(cardArt.Methods.Single(m => m.Name == "HomeEventArtPath"));
 var eventArtPath = core.ImportReference(cardArt.Methods.Single(m => m.Name == "EventArtPath"));
 var eventBackgroundPath = core.ImportReference(cardArt.Methods.Single(m => m.Name == "EventBackgroundPath"));
 var eventDefs = core.GetType("ClientEventDefinitionList");
-foreach (var name in new[] { "GetBillboardImagePath", "GetBladeImagePath", "GetBackgroundImagePath" })
+foreach (var (name, hook) in new[]
+{
+    ("GetBillboardImagePath", homeEventArtPath),
+    ("GetBladeImagePath", eventArtPath),
+    ("GetBackgroundImagePath", eventBackgroundPath)
+})
 {
     var m = eventDefs.Methods.Single(x => x.Name == name && x.IsStatic && x.Parameters.Count == 2 && x.Parameters[1].ParameterType.FullName == "Wizards.MDN.EventContext");
     var mp = m.Body.GetILProcessor();
@@ -152,11 +158,11 @@ foreach (var name in new[] { "GetBillboardImagePath", "GetBladeImagePath", "GetB
     {
         // reuse the ret instruction itself so branches that target it run the hook too
         ret.OpCode = OpCodes.Ldarg_1;
-        var call = mp.Create(OpCodes.Call, name == "GetBackgroundImagePath" ? eventBackgroundPath : eventArtPath);
+        var call = mp.Create(OpCodes.Call, hook);
         mp.InsertAfter(ret, call);
         mp.InsertAfter(call, mp.Create(OpCodes.Ret));
     }
-    Console.WriteLine("patched ClientEventDefinitionList." + name + "(EventContext) -> ForgeBridge.CardArt.EventArtPath");
+    Console.WriteLine("patched ClientEventDefinitionList." + name + "(EventContext) -> ForgeBridge.CardArt." + hook.Name);
 }
 
 HomeCarouselPatch.Apply(core, bridge);

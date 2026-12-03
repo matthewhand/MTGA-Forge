@@ -50,6 +50,7 @@ if (-not $ok) { Write-Host 'Server did not start; see' $serverLog; Stop-Process 
 
 $env:FORGEBRIDGE_DATA = $dataDir
 $env:MTGAFORGE_PACKAGED_HOME_ART = Join-Path $root 'project-assets\home'
+$env:MTGAFORGE_PACKAGED_TILE_ART = Join-Path $root 'tools\bootlogo\forge-logo.png'
 $env:FORGEBRIDGE_MODE = if ($Duel) { 'duel' } else { 'menu' }
 Remove-Item Env:FORGEBRIDGE_CLICKS, Env:FORGEBRIDGE_SHOTS -ErrorAction SilentlyContinue
 if (Test-Path $log) { Remove-Item $log -Force }

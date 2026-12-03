@@ -14,6 +14,7 @@ namespace ForgeBridge
         const string StarTrek = Prefix + "draft-star-trek.png";
         const string VintageCube = Prefix + "draft-vintage-cube.png";
         const string Featured = Prefix + "featured-event.png";
+        const string Recent = Prefix + "recent-home-mode.png";
         const int MaxBytes = 1024 * 1024;
 
         static readonly Dictionary<string, Sprite> sprites = new Dictionary<string, Sprite>(StringComparer.Ordinal);
@@ -35,6 +36,8 @@ namespace ForgeBridge
             };
             return path != null && Load(path) != null ? path : null;
         }
+
+        internal static string LoadRecent() => Load(Recent) != null ? Recent : null;
 
         public static bool ApplyCarousel(string assetKey, string titleKey, GameObject images, Transform prefabAnchor,
             Image main, Image frame, Image frameBackground)
@@ -66,7 +69,7 @@ namespace ForgeBridge
                 sprite = Decode(Path.Combine(data, "art", filename));
             if (sprite == null && !string.IsNullOrEmpty(package))
                 sprite = Decode(Path.Combine(package, filename));
-            if (sprite == null && path == Featured)
+            if (sprite == null && (path == Featured || path == Recent))
                 sprite = Decode(Environment.GetEnvironmentVariable("MTGAFORGE_PACKAGED_TILE_ART"));
             sprites[path] = sprite;
             return sprite;
