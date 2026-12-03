@@ -37,6 +37,7 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot\layout.ps1"
+. "$PSScriptRoot\project-origin.ps1"
 . "$PSScriptRoot\redact-log.ps1"
 $ports = 30003, 30010, 30011        # Match Door, Front Door, Art server (the client's defaults; the server's defaults)
 $ports = @($ports | ForEach-Object { $_ + 100 * $Instance })
@@ -138,6 +139,9 @@ try {
         if ($PeerKey) { $p2pArgs += "-Dmtga.peerkey=`"$PeerKey`"" }
         if ($P2P -eq 'host') { $busyPeer = @(Get-NetTCPConnection -State Listen -LocalPort $peerPort -ErrorAction SilentlyContinue); if ($busyPeer) { Stop-WithMessage "Peer port $peerPort is used by another program. Close it and start again." } }
     }
+    $branding = Get-ForgeProjectBranding -Package (Split-Path $PSScriptRoot -Parent) -Data $dataDir
+    $env:MTGAFORGE_REPOSITORY = $branding.Repository
+    $env:MTGAFORGE_TILE_ASSET_BASE_URL = $branding.TileAssetBaseUrl
     $jargs = @("-Dmtga.data=`"$dataDir`"", "-Dmtga.name=`"$Name`"", "-Dmtga.fdport=$($ports[1])", "-Dmtga.artport=$($ports[2])") + $p2pArgs + @('-cp', "`"$ServerCp`"", 'forge.mtga.ForgeMtgaMain', "`"$GuiDir`"", "`"$client`"", "$($ports[0])")
     Write-Host "Starting the Forge server (log: $serverLog)"
     $server = Start-Process $JavaExe -ArgumentList $jargs -WorkingDirectory $GuiDir -RedirectStandardOutput $serverLog -RedirectStandardError "$serverLog.err" -PassThru -WindowStyle Hidden
