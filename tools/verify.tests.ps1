@@ -1,6 +1,6 @@
 # Offline guard tests for tools\verify.ps1. No Pester, no pwsh-only syntax, no real client/server/coordinator calls.
 # Run on Windows PowerShell 5.1 in an isolated scratch copy of tools\:
-#   powershell -NoProfile -ExecutionPolicy Bypass -File tools\verify.tests.ps1
+#   powershell -NoProfile -File tools\verify.tests.ps1
 # Writes are confined to a synthetic temp root under this script's directory; they are deleted at the end.
 # Side-effecting cmdlets are stubbed with recorders, including for actual rejected verifier invocations.
 $ErrorActionPreference = 'Stop'
