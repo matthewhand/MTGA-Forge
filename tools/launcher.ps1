@@ -142,6 +142,13 @@ try {
     $branding = Get-ForgeProjectBranding -Package (Split-Path $PSScriptRoot -Parent) -Data $dataDir
     $env:MTGAFORGE_REPOSITORY = $branding.Repository
     $env:MTGAFORGE_TILE_ASSET_BASE_URL = $branding.TileAssetBaseUrl
+    $root = Split-Path $PSScriptRoot -Parent
+    $homeArt = Join-Path $root 'patcher\home-art'
+    if (-not (Test-Path -LiteralPath $homeArt -PathType Container)) {
+        $homeArt = Join-Path $root 'project-assets\home'
+    }
+    $env:MTGAFORGE_PACKAGED_HOME_ART = $homeArt
+    $env:MTGAFORGE_PACKAGED_TILE_ART = Join-Path (Split-Path $PSScriptRoot -Parent) 'patcher\forge-logo.png'
     $jargs = @("-Dmtga.data=`"$dataDir`"", "-Dmtga.name=`"$Name`"", "-Dmtga.fdport=$($ports[1])", "-Dmtga.artport=$($ports[2])") + $p2pArgs + @('-cp', "`"$ServerCp`"", 'forge.mtga.ForgeMtgaMain', "`"$GuiDir`"", "`"$client`"", "$($ports[0])")
     Write-Host "Starting the Forge server (log: $serverLog)"
     $server = Start-Process $JavaExe -ArgumentList $jargs -WorkingDirectory $GuiDir -RedirectStandardOutput $serverLog -RedirectStandardError "$serverLog.err" -PassThru -WindowStyle Hidden
