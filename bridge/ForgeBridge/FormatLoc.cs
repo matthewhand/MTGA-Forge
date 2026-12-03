@@ -51,7 +51,6 @@ namespace ForgeBridge
             { "MainNav/DeckFormat/Momir", "Momir Basic" },
             { "MainNav/DeckFormat/Draft", "Draft" },
             { "MainNav/DeckFormat/Ambiguous", "All cards" },
-            { "MainNav/Settings/ReportABug/Support_URL", ProjectSupportUrl() },
             { "MainNav/Profile/Tabs/OverviewTab", "Overview" },
             { "MainNav/Profile/Tabs/CustomizationTab", "Customization" },
             { "MainNav/Profile/Tabs/FavoriteStores", "Favorite Stores" },
@@ -233,8 +232,17 @@ namespace ForgeBridge
             return loc != null;
         }
 
-        private static bool TryGet(string key, out string loc) => Text.TryGetValue(key, out loc) || TryDraft(key, out loc) || TryQueue(key, out loc) || TryWins(key, out loc) || TryArchenemy(key, out loc)
-            || TryMastery(key, out loc);
+        private static bool TryGet(string key, out string loc)
+        {
+            if (key == "MainNav/Settings/ReportABug/Support_URL")
+            {
+                loc = ProjectSupportUrl();
+                return true;
+            }
+
+            return Text.TryGetValue(key, out loc) || TryDraft(key, out loc) || TryQueue(key, out loc)
+                || TryWins(key, out loc) || TryArchenemy(key, out loc) || TryMastery(key, out loc);
+        }
 
         private const string TrackTitle = "MainNav/BattlePass/BattlePass_";
         private const string MasteryKind = "Forge/Mastery/Kind_";
