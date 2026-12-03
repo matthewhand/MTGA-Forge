@@ -20,6 +20,15 @@ def canonical(value):
     return json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode()
 
 
+def unique_fields(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("completion receipt contains a duplicate JSON field")
+        result[key] = value
+    return result
+
+
 def read(path, limit):
     with path.open("rb") as handle:
         raw = handle.read(limit + 1)
@@ -44,6 +53,9 @@ def matches(graph, relation):
 
 
 def select(inputs, projection, attempts, stock):
+    attempts = attempts.resolve(strict=True)
+    if not attempts.is_dir():
+        raise ValueError("expected an attempts directory")
     manifest = json.loads(inputs)
     if manifest["schema"] != SCHEMA or manifest["projectionSha256"] != digest(projection):
         raise ValueError("manifest schema or projection fingerprint differs")
@@ -72,10 +84,12 @@ def select(inputs, projection, attempts, stock):
         if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,120}", attempt) or attempt == manifest["heldOutAttempt"]:
             raise ValueError("invalid or held-out attempt in evidence")
         source = (attempts / attempt / "result.json").resolve(strict=True)
-        if source.parent.parent != attempts.resolve():
+        if source.parent != attempts / attempt:
             raise ValueError("attempt receipt escaped its source directory")
         receipt = read(source, 64 * 1024)
-        result = json.loads(receipt)
+        result = json.loads(receipt, object_pairs_hook=unique_fields)
+        if not isinstance(result, dict):
+            raise ValueError("completion receipt must be a JSON object")
         if (digest(receipt) != choice["resultSha256"] or digest(canonical(result)) != sample["attemptHash"]
                 or result["id"] != attempt or result["captureComplete"] is not True or result["resultValid"] is not True):
             raise ValueError("completion receipt differs from the frozen historical sample")

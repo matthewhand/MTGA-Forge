@@ -11,6 +11,8 @@ projectionSha256, an offset-aware freezeUtc, a heldOutAttempt to exclude, and
 a completions array. Each completion has sample, resultSha256, and endedUtc.
 Freeze these inputs before the held-out run. The tool verifies the receipt
 against the graph, the exact peer pairing and the actual completion time.
+The manifest stores each receipt's byte hash. The graph stores the canonical
+JSON hash. Receipt objects must contain unique field names.
 
 The positive-control rule is intentionally simple. At least two verified
 samples and two observed off-turn casts select LandMain1-v1. It alters only
