@@ -225,7 +225,7 @@ namespace MtgaForgeLauncher
                     case Stage.Checking: return "Checking your game";
                     case Stage.Preparing: return "Preparing";
                     case Stage.Ready: return "Ready";
-                    case Stage.Running: return "Playing";
+                    case Stage.Running: return "Game session";
                     case Stage.Problem: return "Needs attention";
                     default: return "Setup";
                 }
@@ -491,13 +491,15 @@ namespace MtgaForgeLauncher
             });
         }
 
+        const string ClientProcessStartedStatus = "MTGA client process started. Close the game window to end the session.";
+
         void OnLauncherLine(string l)
         {
             var m = Regex.Match(l, @"Starting the Forge server \(log: (.+)\)");
             if (m.Success) { serverLog = new ServerLog(m.Groups[1].Value); logTimer.Start(); PlayStatus = "Starting the server..."; }
             else if (l.Contains("Patching the game")) PlayStatus = "Updating the patched game first (a few minutes)...";
             else if (l.Contains("Server ready")) PlayStatus = "Server ready, starting the game...";
-            else if (l.Contains("MTGA started")) PlayStatus = "Game running. Pick a queue or an event in the game. Close the game window to finish.";
+            else if (l.Contains("MTGA started")) PlayStatus = ClientProcessStartedStatus;
         }
 
         void PollServerLog()
@@ -715,7 +717,7 @@ namespace MtgaForgeLauncher
                     for (int k = 0; k < Steps.Count; k++) Steps[k].State = k < 3 ? 2 : k == 3 ? 1 : 0;
                     Progress = 3; Stage = Stage.Preparing; break;
                 case Stage.Ready: Headline = "Ready to play!"; PlayStatus = ""; Stage = Stage.Ready; UpdateText = "A newer MTGA Forge is available (2026-10-25). Players on different versions cannot match online."; UpdateAvailable = true; break;
-                case Stage.Running: PlayStatus = "Game running. Pick a queue or an event in the game. Close the game window to finish."; Stage = Stage.Running; break;
+                case Stage.Running: PlayStatus = ClientProcessStartedStatus; Stage = Stage.Running; break;
                 default: Stage = s; break;
             }
         }
