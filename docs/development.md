@@ -75,7 +75,7 @@ The patcher's hooks name methods in `Core.dll`. After an MTGA update:
 
 ## Testing
 
-- **Headless self-play** (`forge.mtga.SelfPlay`): a fake client answers every request at random and checks each diff the way the real client merges it (diff chaining, zone and id consistency, annotations present, request ids valid). It runs through `tools\verify.ps1 -SkipClient`, with recipes for every queue and format.
+- **Headless self-play** (`forge.mtga.SelfPlay`): a fake client answers every request at random and checks each diff the way the real client merges it (diff chaining, zone and id consistency, annotations present, request ids valid). It runs through `tools\verify.ps1 -Only <recipe> -SkipClient` (e.g. `-Only sp-Standard -SkipClient`), with recipes for every queue and format. `-Only` is mandatory; coordinator recipes need `-AllowOnline`. Evidence is written under the run's `<Out>` directory; client recipes use a fresh isolated data directory.
 - **Rigs** ([rigs.md](rigs.md)): deterministic test matches with fixed hands and boards, for reproducing a card interaction in the real client (`tools\play.ps1 -Rig <name>`).
 - **Real client:** `tools\play.ps1` for one player against the AI. For online play, two instances on one PC:
   ```powershell

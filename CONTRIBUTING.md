@@ -70,7 +70,7 @@ Game-rule or server changes go to the Forge fork (PR against its `mtga` branch).
 
 ## Testing
 
-- Headless checks (no client window): `powershell -NoProfile -File tools\verify.ps1 -SkipClient`. Add `-Only <recipe>` to run one.
+- Validated checks: `powershell -NoProfile -File tools\verify.ps1 -Only <recipe[,recipe...]> [-SkipClient]`. `-Only` is mandatory; unknown names are rejected. Add `-AllowOnline` only for recipes that contact the coordinator (`sp-online`, `sp-ranked`, `sp-accounts`, `sp-social`); they change shared data. Without `-SkipClient` a selected client recipe also runs the patched client window. The script starts/stops only processes it launched, refuses occupied ports and an already running exact client, and writes evidence plus a fresh isolated data dir under `<Out>` (or an explicitly supplied empty `-DataDir`). Guard tests: `powershell -NoProfile -File tools\verify.tests.ps1` (offline, no real processes).
 - In the client: `tools\play.ps1`. Test rigs for specific board states are listed in `docs\rigs.md`.
 - Coordinator: `cd coordinator; npm install; npm run dev`, then `npm test` in a second window. It runs locally with a local database; only the maintainer deploys.
 

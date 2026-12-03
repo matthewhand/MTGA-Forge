@@ -1,14 +1,26 @@
-﻿# Does a patched client folder work? Runs scripted recipes against a fresh Java server each, checks them by
-# log assertions + screenshots + a socket check on MTGA.exe, runs SelfPlay, and prints a pass/fail table (exit code 1 on any FAIL).
-# Read only: it neither builds nor patches anything (use deploy.ps1 / the patcher first).
+﻿# Does a patched client folder work? Runs explicitly selected scripted recipes against a fresh Java server each,
+# checks them by log assertions + screenshots + a socket check on MTGA.exe, runs SelfPlay, and prints a pass/fail
+# table (exit code 1 on any FAIL).
 #
-# Usage: powershell -NoProfile -File tools\verify.ps1 [-Client <folder>] [-Only nc,bolt,...] [-SkipSelfPlay] [-SkipClient]
-#        [-Port 30003 -FdPort 30010 -ArtPort 30011] [-DataDir <dir>] [-ClassPath <file>] [-Out <dir>] [-BuildServer]
+# GUARANTEE: a rejected selection or failed read-only precondition has zero side effects - no dirs, no build, no
+# process starts/kills, no network. Preconditions (inputs, fresh data dir, free ports, no exact client, free -Out)
+# are checked before any New-Item or build. Unity gets -logFile <Out>\<recipe>\player.log; the user-wide LocalLow
+# Player.log is never read, deleted or copied.
+# EFFECTS (not read only): with -BuildServer it regenerates missing protos and compiles the server. It writes
+# evidence under <Out>, uses a fresh data dir under <Out> (or an explicitly supplied empty -DataDir), deletes that
+# data dir's preferences.json for client recipes, and starts/stops ONLY the java/client processes it launched.
+# It refuses occupied ports and an already running exact client instead of terminating them. -BuildServer,
+# -Client recipes and SelfPlay use localhost only; -AllowOnline opts in to recipes that contact the coordinator
+# and change shared data (sp-online, sp-ranked, sp-accounts, sp-social). Art checks may reach Scryfall.
+#
+# Usage: powershell -NoProfile -File tools\verify.ps1 -Only <recipe[,recipe...]> [-Client <folder>] [-SkipSelfPlay] [-SkipClient]
+#        [-Port 30003 -FdPort 30010 -ArtPort 30011] [-DataDir <empty-dir>] [-ClassPath <file>] [-Out <dir>] [-BuildServer] [-AllowOnline]
 # Recipes (client): nc bolt block bf et nf fd-loop fd-newdeck fd-delete fd-import      SelfPlay: sp-default sp-Standard sp-Pioneer sp-Modern sp-Brawl sp-Legacy sp-Vintage sp-Pauper sp-Premodern sp-pvp sp-pvp-concede sp-peer sp-online sp-ranked sp-accounts sp-social sp-profile sp-queues
 # Needs: java + built forge-gui-mtga (-BuildServer compiles it), tools\cp.txt, a card DB in <Client>\MTGA_Data\Downloads, the
 # player's window (Unity renders only on an unlocked desktop), Scryfall access for the "art served" check.
-# Evidence per recipe in <Out>\<recipe>\ (player.log, server.log, capture.log, net.txt, shots\). The data dir (decks) is shared with
-# normal play: decks the recipes create are removed again at the end.
+# Evidence per recipe in <Out>\<recipe>\ (player.log, server.log, capture.log, net.txt, shots\). The data dir is isolated
+# from normal play: by default it is <Out>\data, and an explicit -DataDir must be absent or completely empty
+# (including hidden entries); any profile.json, unrelated file or subdirectory is rejected before any mutation.
 param(
     [string]$Client = '',
     [string[]]$Only = @(),
@@ -21,28 +33,128 @@ param(
     [string]$DataDir = '',
     [string]$ClassPath = '',
     [string]$Out = '',
-    [int]$SelfPlayGames = 4
+    [int]$SelfPlayGames = 4,
+    [switch]$AllowOnline
 )
 $ErrorActionPreference = 'Stop'
-$Only = @($Only | ForEach-Object { $_ -split ',' } | Where-Object { $_ })   # -File passes a,b as one string
+
+# ----------------------------------------------------------- guards first: selection is validated before ANY side effect
+# verify.guards.ps1 is pure: dot-sourcing it does not read the layout, create directories, inspect or stop processes,
+# compile, or touch the network. A rejected selection therefore has zero effects.
+. "$PSScriptRoot\verify.guards.ps1"
+function Pass-Clicks($from, $to, $step) { ($from..$to | Where-Object { ($_ - $from) % $step -eq 0 } | ForEach-Object { "$($_):promptbutton_primary" }) -join ',' }
+$recipes = [ordered]@{
+    'nc' = @{ Deck = 'newcards'; Rig = 'nc'; Seconds = 80; Shots = '44,60'; Clicks = '45:keep,52:hand0|dbl'
+        Server = @('rig: Blade of the Bloodchief', 'art 9\d{6} served'); Capture = @('actionType: ActionType_Cast grpId: 9\d{6}')
+        Note = 'generated card (CardDbBuilder) cast, art from the Scryfall server' }
+    'bolt' = @{ Rig = 'bolt'; Seconds = 100; Shots = '62,80'; Clicks = '45:keep,50:fullcontrol,56:cdc #101|dbl,62:player #2,66:promptbutton_primary,71:cdc #125|primary,78:promptbutton_primary'
+        Capture = @('SERVER -> PayCostsReq', 'CLIENT -> .*ActionType_Activate_Mana', 'ModifiedLife'); Note = 'Full Control, target, manual mana' }
+    'bolt-arrow' = @{ Rig = 'bolt'; Seconds = 90; Shots = '59,64,69,74'; Clicks = '45:keep,50:fullcontrol,56:cdc #101|dbl,59:arrows,62:player #2,64:arrows,66:promptbutton_primary,69:arrows,71:cdc #125|primary,74:arrows,78:promptbutton_primary'
+        Capture = @('SERVER -> PayCostsReq', 'ModifiedLife'); Server = @('duel camera: Camera.main is Camera \(DuelScene\)'); Note = 'target arrow: shots + arrows_<t>.txt (cameras, spline, renderers) while Bolt is on the stack' }
+    'station' = @{ Rig = 'station'; Seconds = 90; Shots = '56,62,66,72'; Clicks = '45:keep,53:bf0|primary,58:bf2|primary,63:promptbutton_primary,70:dump'
+        Capture = @('SERVER -> PayCostsReq'); Player = @('StationLevelThreshold'); Note = 'Station: pick the creature to tap, then the charge badge on the Spacecraft (shots)' }
+    'topreveal' = @{ Rig = 'topreveal'; Seconds = 90; Shots = '55,62'; Clicks = '45:keep'
+        Note = 'top of library revealed (Oracle of Mul Daya in play: our top card face-up; shots)' }
+    'battle' = @{ Rig = 'battle'; Seconds = 100; Shots = '64,72'; Clicks = ('45:keep,' + (Pass-Clicks 52 70 3))
+        Capture = @('SERVER -> DeclareAttackersReq'); Note = 'battles as attack targets: DeclareAttackersReq lists the AI''s protected Invasion of Zendikar as a legal recipient (attack it by hand: battle rig, turn 2)' }
+    'block' = @{ Rig = 'block'; Seconds = 90; Shots = '72,80'; Clicks = '45:keep,52:bf0|primary,55:bf1|primary,58:promptbutton_primary'
+        Capture = @('SERVER -> DeclareBlockersReq', 'CLIENT -> .*DeclareBlockersResp'); Note = 'blocking' }
+    'bf' = @{ Rig = 'bf'; Seconds = 140; Shots = '105,125'; Clicks = ('45:keep,52:cdc #101|dbl,' + (Pass-Clicks 55 135 3))
+        Server = @('game over'); Capture = @('CLIENT -> .*DeclareAttackersResp'); Note = 'attack to victory' }
+    'et' = @{ Deck = 'eldrazi'; Rig = 'et'; Seconds = 90; Shots = '80'
+        Clicks = '45:keep,52:promptbutton_primary,55:promptbutton_primary,58:promptbutton_primary,62:cdc #127|dbl,67:player #2,71:promptbutton_primary'
+        Capture = @('SERVER -> GameStateMessage'); Note = 'Eldrazi Temple {C}{C}, multi-mana pool (needs a game of 3 passes; AI may win the roll)' }
+    'nf' = @{ Deck = 'newfaces'; Rig = 'nf'; Seconds = 92; Shots = '51,88'
+        Clicks = ('45:keep,' + (Pass-Clicks 54 82 4)); Capture = @('SERVER -> GameStateMessage'); Note = 'transform / flip / split cards' }
+    'fd-loop' = @{ Menu = $true; FreshPrefs = $true; Seconds = 200; Shots = '125,172'
+        Clicks = '78:text=play,84:folder_toggle=on,89:grid - valid decks/deckview_base(clone)/ui/hitbox@1,96:blade_findmatch/buttons/mainbutton,118:keep,128:settingsbutton_desktop_16x9(clone)/button,132:text=concede,148:exitmatchoverlaybutton,170:dump'
+        Server = @('FD bot match', 'game over'); StartHooks = 2; Note = 'Bot Match from the home page: play, concede, home again' }
+    'fd-newdeck' = @{ Menu = $true; FreshPrefs = $true; Seconds = 125; Shots = '100'
+        Clicks = '78:nav_decks,84:folder_toggle=on,88:newdeckbutton,92:text=discard deck,97:pagesmetacardview@1,98:pagesmetacardview@2,102:deckbuilderwidget_desktop_16x9/bottomright/buttons/mainbutton,108:text=ok'
+        Server = @('FD saved deck New Deck'); OptionalClicks = @('text=discard deck'); Note = 'deck builder: new deck, add cards, save' }
+    'fd-delete' = @{ Menu = $true; FreshPrefs = $true; Seconds = 105; Shots = '90'; NeedsDeck = 'New Deck'
+        Clicks = '78:nav_decks,84:folder_toggle=on,88:text~new deck@0,91:delete_mainbutton_round,94:text=ok'
+        Server = @('FD deleted deck'); Note = 'deck builder: delete (needs fd-newdeck first)' }
+    'fd-import' = @{ Menu = $true; FreshPrefs = $true; Seconds = 175; Shots = '95,115,150,165'; Clipboard = "$PSScriptRoot\decks\modern-import-test.txt"
+        Clicks = '78:nav_decks,84:folder_toggle=on,88:import_mainbutton_round,93:text=ok,97:nav_home,103:text=play,108:folder_toggle=on,112:text~modern import test,117:blade_findmatch/buttons/mainbutton,140:keep'
+        Server = @('FD: AI deck for format Modern'); Player = @('import format: Modern'); Note = 'Modern list import, play it' }
+}
+
+$catalog = Get-VerifyCatalog
+$selection = Resolve-VerifySelection -Only $Only -SkipClient $([bool]$SkipClient) -SkipSelfPlay $([bool]$SkipSelfPlay) `
+    -AllowOnline $([bool]$AllowOnline) -ClientRecipes @($recipes.Keys) -SelfPlayRecipes $catalog.SelfPlay -OnlineRecipes $catalog.Online
+$runClient = @($selection.Client).Count -gt 0
+$runSelf = @($selection.SelfPlay).Count -gt 0
+
+# Path decisions are pure. Preconditions below are all READ-ONLY and run before any directory creation or build.
 . "$PSScriptRoot\layout.ps1"      # $Root, $Dist, $JavaExe, $ServerCp, $GuiDir (dev tree or packaged distribution)
 $root = $Root
 if (-not $Client) { $Client = "$root\client" }
 $Client = (Resolve-Path $Client).Path
-if (-not $DataDir) { $DataDir = Join-Path (Split-Path $Client -Parent) 'data' }
-if (-not $Out) { $Out = if ($Dist) { "$env:LOCALAPPDATA\MTGA-Forge\verify-out\$(Get-Date -Format 'yyyyMMdd-HHmmss')" } else { "$root\tools\verify-out\$(Get-Date -Format 'yyyyMMdd-HHmmss')" } }
-New-Item -ItemType Directory -Force $Out | Out-Null
+$defaultOutBase = if ($Dist) { "$env:LOCALAPPDATA\MTGA-Forge\verify-out" } else { "$root\tools\verify-out" }
+$psLocation = (Get-Location).ProviderPath
+$stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
+$unique = [guid]::NewGuid().ToString('N').Substring(0, 8)
+$Out = Resolve-VerifyRunOut -Out $Out -CliBase $psLocation -DefaultBase $defaultOutBase -Stamp $stamp -Unique $unique
+$explicitData = -not [string]::IsNullOrEmpty($DataDir)
+$DataDir = Resolve-VerifyDataPath -DataDir $DataDir -Out $Out -CliBase $psLocation
+$generatedData = -not $explicitData
+if (Test-Path $Out) { throw "verify.ps1: output path '$Out' already exists; refusing to reuse it" }
+$deckDir = Join-Path $DataDir 'decks'
 $guiDir = $GuiDir
 $exe = Join-Path $Client 'MTGA.exe'
 $cp = if ($ClassPath) { (Get-Content $ClassPath -Raw).Trim() + ";$root\forge\forge-gui-mtga\target\classes" } else { $ServerCp }
 
-# Unity writes Player.log to LocalLow\<app.info line 1>\<line 2>
-$appInfo = @(Get-Content "$Client\MTGA_Data\app.info")
-$playerLog = "$env:USERPROFILE\AppData\LocalLow\$($appInfo[0])\$($appInfo[1])\Player.log"
-
+# READ-ONLY PRECONDITIONS (no New-Item, no build, no process start, no kill):
+#   1. all recipe inputs exist;
+#   2. an explicit data dir is absent or truly empty (including hidden files and subdirectories);
+#   3. no port we need is already listening and no exact client from $Client is already running;
+#   4. the canonical -Out path must not exist (explicit or generated);
+#   5. without -BuildServer, the compiled ForgeMtgaMain.class must already exist.
+# Failures throw here with zero side effects.
 foreach ($f in @($exe, "$Client\MTGA_Data\Managed\ForgeBridge.dll") + @($ClassPath | Where-Object { $_ })) {
     if (-not (Test-Path $f)) { throw "missing: $f" }
 }
+if ($runClient -and -not $generatedData) {
+    $entries = @()
+    if (Test-Path $DataDir -PathType Container) { $entries = @(Get-ChildItem -Force $DataDir | ForEach-Object Name) }
+    elseif (Test-Path $DataDir) { $entries = @((Split-Path $DataDir -Leaf)) }
+    Test-VerifyDataDirFresh -Path $DataDir -Entries $entries | Out-Null
+}
+$foreignClient = @(Get-Process MTGA -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $exe })
+if ($foreignClient.Count -gt 0) { throw "MTGA.exe from $Client is already running (PID(s) $($foreignClient.Id -join ', ')). Stop it yourself; verify.ps1 will not kill a process it did not start." }
+foreach ($pt in $Port, $FdPort, $ArtPort) {
+    if (Get-NetTCPConnection -LocalPort $pt -State Listen -ErrorAction SilentlyContinue) { throw "port $pt is already in use; verify.ps1 will not stop the owning process" }
+}
+if (-not $Dist -and -not $BuildServer -and -not (Test-Path "$root\forge\forge-gui-mtga\target\classes\forge\mtga\ForgeMtgaMain.class")) {
+    throw 'forge-gui-mtga not built (use -BuildServer)'
+}
+
+# Only after the read-only preconditions pass may this invocation create its own directories and build.
+New-Item -ItemType Directory -Force $Out | Out-Null
+New-Item -ItemType Directory -Force $DataDir | Out-Null
+
+# ----------------------------------------------------------------------------------------------- owned process tracking
+# Every handle below comes from Start-Process -PassThru in this invocation. Nothing we did not start is ever stopped.
+$script:owned = New-Object System.Collections.ArrayList
+function Register-Owned($proc, $label) {
+    $startedAt = [datetime]::MinValue
+    try { $startedAt = $proc.StartTime } catch { }
+    $rec = [pscustomobject]@{ Handle = $proc; StartedAt = $startedAt; Label = $label }
+    [void]$script:owned.Add($rec)
+    return $rec
+}
+function Stop-Owned($rec) {
+    if ($null -eq $rec) { return }
+    $handles = @($script:owned | ForEach-Object { $_.Handle })
+    [void](Stop-OwnedProcessHandle -Handle $rec.Handle -Owned $handles -ExpectedStart $rec.StartedAt)
+}
+function Stop-All-Owned {
+    foreach ($rec in @($script:owned)) { Stop-Owned $rec }
+    $script:owned.Clear()
+}
+
+# Optional build happens only after all read-only preconditions and directory creation for this run.
 if ($BuildServer -and -not $Dist) {
     & "$root\tools\gen-protos.ps1" -IfMissing
     Push-Location "$root\forge"
@@ -51,19 +163,6 @@ if ($BuildServer -and -not $Dist) {
     Pop-Location
 }
 if (-not $Dist -and -not (Test-Path "$root\forge\forge-gui-mtga\target\classes\forge\mtga\ForgeMtgaMain.class")) { throw 'forge-gui-mtga not built (use -BuildServer)' }
-
-function Stop-Ours {
-    Get-Process MTGA -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $exe } | Stop-Process -Force
-    Get-CimInstance Win32_Process -Filter "Name='java.exe'" | Where-Object { $_.CommandLine -like '*forge.mtga.ForgeMtgaMain*' -and $_.CommandLine -like "*$Port*" } |
-        ForEach-Object { Stop-Process -Id $_.ProcessId -Force }
-}
-Stop-Ours
-foreach ($pt in $Port, $FdPort, $ArtPort) {
-    if (Get-NetTCPConnection -LocalPort $pt -State Listen -ErrorAction SilentlyContinue) { throw "port $pt is in use" }
-}
-
-$deckDir = Join-Path $DataDir 'decks'
-$decksBefore = @(if (Test-Path $deckDir) { Get-ChildItem $deckDir -Filter *.json | ForEach-Object Name })
 
 # ---------------------------------------------------------------------------------------------------------------- helpers
 $script:results = New-Object System.Collections.ArrayList
@@ -124,44 +223,7 @@ function Wait-ServerUp($logFile, $proc) {
 
 # ------------------------------------------------------------------------------------------------------- client recipes
 # Clicks are scripted click recipes (times in seconds after launch). Server = capture (GRE traffic) + stdout ([mtga] lines).
-function Pass-Clicks($from, $to, $step) { ($from..$to | Where-Object { ($_ - $from) % $step -eq 0 } | ForEach-Object { "$($_):promptbutton_primary" }) -join ',' }
-$recipes = [ordered]@{
-    'nc' = @{ Deck = 'newcards'; Rig = 'nc'; Seconds = 80; Shots = '44,60'; Clicks = '45:keep,52:hand0|dbl'
-        Server = @('rig: Blade of the Bloodchief', 'art 9\d{6} served'); Capture = @('actionType: ActionType_Cast grpId: 9\d{6}')
-        Note = 'generated card (CardDbBuilder) cast, art from the Scryfall server' }
-    'bolt' = @{ Rig = 'bolt'; Seconds = 100; Shots = '62,80'; Clicks = '45:keep,50:fullcontrol,56:cdc #101|dbl,62:player #2,66:promptbutton_primary,71:cdc #125|primary,78:promptbutton_primary'
-        Capture = @('SERVER -> PayCostsReq', 'CLIENT -> .*ActionType_Activate_Mana', 'ModifiedLife'); Note = 'Full Control, target, manual mana' }
-    'bolt-arrow' = @{ Rig = 'bolt'; Seconds = 90; Shots = '59,64,69,74'; Clicks = '45:keep,50:fullcontrol,56:cdc #101|dbl,59:arrows,62:player #2,64:arrows,66:promptbutton_primary,69:arrows,71:cdc #125|primary,74:arrows,78:promptbutton_primary'
-        Capture = @('SERVER -> PayCostsReq', 'ModifiedLife'); Server = @('duel camera: Camera.main is Camera \(DuelScene\)'); Note = 'target arrow: shots + arrows_<t>.txt (cameras, spline, renderers) while Bolt is on the stack' }
-    'station' = @{ Rig = 'station'; Seconds = 90; Shots = '56,62,66,72'; Clicks = '45:keep,53:bf0|primary,58:bf2|primary,63:promptbutton_primary,70:dump'
-        Capture = @('SERVER -> PayCostsReq'); Player = @('StationLevelThreshold'); Note = 'Station: pick the creature to tap, then the charge badge on the Spacecraft (shots)' }
-    'topreveal' = @{ Rig = 'topreveal'; Seconds = 90; Shots = '55,62'; Clicks = '45:keep'
-        Note = 'top of library revealed (Oracle of Mul Daya in play: our top card face-up; shots)' }
-    'battle' = @{ Rig = 'battle'; Seconds = 100; Shots = '64,72'; Clicks = ('45:keep,' + (Pass-Clicks 52 70 3))
-        Capture = @('SERVER -> DeclareAttackersReq'); Note = 'battles as attack targets: DeclareAttackersReq lists the AI''s protected Invasion of Zendikar as a legal recipient (attack it by hand: battle rig, turn 2)' }
-    'block' = @{ Rig = 'block'; Seconds = 90; Shots = '72,80'; Clicks = '45:keep,52:bf0|primary,55:bf1|primary,58:promptbutton_primary'
-        Capture = @('SERVER -> DeclareBlockersReq', 'CLIENT -> .*DeclareBlockersResp'); Note = 'blocking' }
-    'bf' = @{ Rig = 'bf'; Seconds = 140; Shots = '105,125'; Clicks = ('45:keep,52:cdc #101|dbl,' + (Pass-Clicks 55 135 3))
-        Server = @('game over'); Capture = @('CLIENT -> .*DeclareAttackersResp'); Note = 'attack to victory' }
-    'et' = @{ Deck = 'eldrazi'; Rig = 'et'; Seconds = 90; Shots = '80'
-        Clicks = '45:keep,52:promptbutton_primary,55:promptbutton_primary,58:promptbutton_primary,62:cdc #127|dbl,67:player #2,71:promptbutton_primary'
-        Capture = @('SERVER -> GameStateMessage'); Note = 'Eldrazi Temple {C}{C}, multi-mana pool (needs a game of 3 passes; AI may win the roll)' }
-    'nf' = @{ Deck = 'newfaces'; Rig = 'nf'; Seconds = 92; Shots = '51,88'
-        Clicks = ('45:keep,' + (Pass-Clicks 54 82 4)); Capture = @('SERVER -> GameStateMessage'); Note = 'transform / flip / split cards' }
-    'fd-loop' = @{ Menu = $true; FreshPrefs = $true; Seconds = 200; Shots = '125,172'
-        Clicks = '78:text=play,84:folder_toggle=on,89:grid - valid decks/deckview_base(clone)/ui/hitbox@1,96:blade_findmatch/buttons/mainbutton,118:keep,128:settingsbutton_desktop_16x9(clone)/button,132:text=concede,148:exitmatchoverlaybutton,170:dump'
-        Server = @('FD bot match', 'game over'); StartHooks = 2; Note = 'Bot Match from the home page: play, concede, home again' }
-    'fd-newdeck' = @{ Menu = $true; FreshPrefs = $true; Seconds = 125; Shots = '100'
-        Clicks = '78:nav_decks,84:folder_toggle=on,88:newdeckbutton,92:text=discard deck,97:pagesmetacardview@1,98:pagesmetacardview@2,102:deckbuilderwidget_desktop_16x9/bottomright/buttons/mainbutton,108:text=ok'
-        Server = @('FD saved deck New Deck'); OptionalClicks = @('text=discard deck'); Note = 'deck builder: new deck, add cards, save' }
-    'fd-delete' = @{ Menu = $true; FreshPrefs = $true; Seconds = 105; Shots = '90'; NeedsDeck = 'New Deck'
-        Clicks = '78:nav_decks,84:folder_toggle=on,88:text~new deck@0,91:delete_mainbutton_round,94:text=ok'
-        Server = @('FD deleted deck'); Note = 'deck builder: delete (needs fd-newdeck first)' }
-    'fd-import' = @{ Menu = $true; FreshPrefs = $true; Seconds = 175; Shots = '95,115,150,165'; Clipboard = "$root\tools\decks\modern-import-test.txt"
-        Clicks = '78:nav_decks,84:folder_toggle=on,88:import_mainbutton_round,93:text=ok,97:nav_home,103:text=play,108:folder_toggle=on,112:text~modern import test,117:blade_findmatch/buttons/mainbutton,140:keep'
-        Server = @('FD: AI deck for format Modern'); Player = @('import format: Modern'); Note = 'Modern list import, play it' }
-}
-
+# Recipe data is declared above, before the selection guard, so an invalid selection cannot reach this far.
 function Run-Recipe($name, $r) {
     Start-Entry $name
     $dir = "$Out\$name"; New-Item -ItemType Directory -Force "$dir\shots" | Out-Null
@@ -171,52 +233,55 @@ function Run-Recipe($name, $r) {
         if (-not $have) { Check "precondition: a deck '$($r.NeedsDeck)'" $false 'run fd-newdeck first'; return }
     }
     $sw = [Diagnostics.Stopwatch]::StartNew()
-    Stop-Ours
+    $javaRec = $null; $clientRec = $null
     if ($r.FreshPrefs) { Remove-Item "$DataDir\preferences.json" -Force -ErrorAction SilentlyContinue }
+    # Unity is told to write this invocation's log here; never read or delete the user-wide LocalLow Player.log.
+    $playerLog = "$dir\player.log"
     $srvLog = "$dir\server.log"; $capLog = "$dir\capture.log"
     $jargs = @("-Dmtga.fdport=$FdPort", "-Dmtga.artport=$ArtPort", "-Dmtga.data=`"$DataDir`"", "-Dmtga.capture=`"$capLog`"")
     if ($r.Rig) { $jargs += "-Dmtga.rig=$($r.Rig)" } else { $jargs += '-Dmtga.norig=1' }
     if ($r.Deck) { $jargs += "-Dmtga.deck=$($r.Deck)" } else { $jargs += '-Dmtga.nodeck=1' }
     $jargs += '-cp', "`"$cp`"", 'forge.mtga.ForgeMtgaMain', "`"$guiDir`"", "`"$Client`"", "$Port"
-    $java = Start-Process $JavaExe -ArgumentList $jargs -WorkingDirectory $guiDir -RedirectStandardOutput $srvLog -RedirectStandardError "$srvLog.err" -PassThru -WindowStyle Hidden
+    $javaRec = Register-Owned (Start-Process $JavaExe -ArgumentList $jargs -WorkingDirectory $guiDir -RedirectStandardOutput $srvLog -RedirectStandardError "$srvLog.err" -PassThru -WindowStyle Hidden) 'server'
     try {
-        if (-not (Wait-ServerUp $srvLog $java)) { Check 'server starts' $false (Get-Content "$srvLog.err" -ErrorAction SilentlyContinue | Select-Object -First 3 | Out-String); return }
-        if (Test-Path $playerLog) { Remove-Item $playerLog -Force }
+        if (-not (Wait-ServerUp $srvLog $javaRec.Handle)) { Check 'server starts' $false (Get-Content "$srvLog.err" -ErrorAction SilentlyContinue | Select-Object -First 3 | Out-String); return }
         $env:FORGEBRIDGE_MODE = if ($r.Menu) { 'menu' } else { 'duel' }
         $env:FORGEBRIDGE_PORT = "$Port"; $env:FORGEBRIDGE_FDPORT = "$FdPort"; $env:FORGEBRIDGE_ARTPORT = "$ArtPort"; $env:FORGEBRIDGE_DATA = $DataDir
         $env:FORGEBRIDGE_CLICKS = $r.Clicks
         $env:FORGEBRIDGE_SHOTS = $r.Shots; $env:FORGEBRIDGE_SHOT_DIR = "$dir\shots"
         if ($r.Clipboard) { $env:FORGEBRIDGE_CLIPBOARD = $r.Clipboard }
-        $p = Start-Process $exe -WorkingDirectory $Client -ArgumentList '-screen-width 1280 -screen-height 720 -screen-fullscreen 0' -PassThru
+        $clientArgs = @('-screen-width 1280 -screen-height 720 -screen-fullscreen 0', "-logFile `"$playerLog`"")
+        $clientRec = Register-Owned (Start-Process $exe -WorkingDirectory $Client -ArgumentList $clientArgs -PassThru) 'client'
         Remove-Item Env:FORGEBRIDGE_DATA, Env:FORGEBRIDGE_MODE, Env:FORGEBRIDGE_PORT, Env:FORGEBRIDGE_FDPORT, Env:FORGEBRIDGE_ARTPORT, Env:FORGEBRIDGE_CLICKS, Env:FORGEBRIDGE_SHOTS, Env:FORGEBRIDGE_SHOT_DIR, Env:FORGEBRIDGE_CLIPBOARD -ErrorAction SilentlyContinue
 
         # run, sampling the client's sockets (MTGA.exe and its children) the whole time
         $seen = New-Object 'System.Collections.Generic.HashSet[string]'; $badNet = @(); $samples = 0
-        $pids = @($p.Id); $nextKids = [DateTime]::MinValue
+        $pids = @($clientRec.Handle.Id); $nextKids = [DateTime]::MinValue
         $end = (Get-Date).AddSeconds($r.Seconds)
-        while ((Get-Date) -lt $end -and -not $p.HasExited) {
+        while ((Get-Date) -lt $end -and -not $clientRec.Handle.HasExited) {
             if ((Get-Date) -ge $nextKids) {
-                $pids = @($p.Id) + @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($p.Id)" -ErrorAction SilentlyContinue | ForEach-Object ProcessId)
+                $pids = @($clientRec.Handle.Id) + @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($clientRec.Handle.Id)" -ErrorAction SilentlyContinue | ForEach-Object ProcessId)
                 $nextKids = (Get-Date).AddSeconds(5)
             }
             $badNet += Sample-Sockets $pids $seen; $samples++
             Start-Sleep -Milliseconds 250
         }
-        $exitedEarly = $p.HasExited
-        if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force }
+        $exitedEarly = $clientRec.Handle.HasExited
+        Stop-Owned $clientRec
         Start-Sleep -Seconds 1
         Set-Content "$dir\net.txt" (@("samples=$samples") + @($seen)) -Encoding utf8
-        if (Test-Path $playerLog) { Copy-Item $playerLog "$dir\player.log" -Force }
     } finally {
-        if (-not $java.HasExited) { Stop-Process -Id $java.Id -Force }
-        Stop-Ours
+        Stop-Owned $clientRec
+        Stop-Owned $javaRec
     }
     $sw.Stop(); $script:cur.Secs = [int]$sw.Elapsed.TotalSeconds
 
     # --- assertions
-    Check 'client survived the run' (-not $exitedEarly) $(if ($exitedEarly) { "exit code $($p.ExitCode) before $($r.Seconds) s" })
+    $exitCode = ''
+    if ($exitedEarly -and $null -ne $clientRec) { try { $exitCode = "exit code $($clientRec.Handle.ExitCode)" } catch { } }
+    Check 'client survived the run' (-not $exitedEarly) $(if ($exitedEarly) { "$exitCode before $($r.Seconds) s" })
     Check 'network: loopback only' ($badNet.Count -eq 0) ("$samples samples" + $(if ($badNet) { ': ' + ($badNet -join '; ') }))
-    $pl = if (Test-Path "$dir\player.log") { @(Get-Content "$dir\player.log") } else { @() }
+    $pl = if (Test-Path $playerLog) { @(Get-Content $playerLog) } else { @() }
     $srv = @(Get-Content $srvLog -ErrorAction SilentlyContinue) + @(Get-Content "$srvLog.err" -ErrorAction SilentlyContinue)
     $cap = @(Get-Content $capLog -ErrorAction SilentlyContinue)
     Check 'Player.log written' ($pl.Count -gt 0)
@@ -260,8 +325,8 @@ function Run-SelfPlay($name, $format, $prop = $null, $okLine = 'SELFPLAY OK') {
     if ($format) { $jargs += "-Dselfplay.format=$format" }
     if ($prop) { $jargs += $prop }
     $jargs += '-cp', "`"$cp`"", 'forge.mtga.SelfPlay', "`"$guiDir`"", "`"$Client`"", "$SelfPlayGames", '1'
-    $pr = Start-Process $JavaExe -ArgumentList $jargs -WorkingDirectory $guiDir -RedirectStandardOutput "$dir\selfplay.log" -RedirectStandardError "$dir\selfplay.err" -PassThru -WindowStyle Hidden
-    if (-not $pr.WaitForExit(900000)) { Stop-Process -Id $pr.Id -Force; Check 'finishes within 15 min' $false; return }
+    $rec = Register-Owned (Start-Process $JavaExe -ArgumentList $jargs -WorkingDirectory $guiDir -RedirectStandardOutput "$dir\selfplay.log" -RedirectStandardError "$dir\selfplay.err" -PassThru -WindowStyle Hidden) 'selfplay'
+    if (-not $rec.Handle.WaitForExit(900000)) { Stop-Owned $rec; Check 'finishes within 15 min' $false; return }
     $script:cur.Secs = [int]$sw.Elapsed.TotalSeconds
     $o = @(Get-Content "$dir\selfplay.log")
     Check $okLine (($o -match "^$okLine").Count -gt 0) (($o -match '^SELFPLAY' | Select-Object -First 1) -join '')
@@ -273,8 +338,8 @@ function Run-ProfileCheck($name) {
     $dir = "$Out\$name"; New-Item -ItemType Directory -Force $dir | Out-Null
     Write-Host "== $name : profile store and cosmetics (headless)"
     $sw = [Diagnostics.Stopwatch]::StartNew()
-    $pr = Start-Process $JavaExe -ArgumentList '-cp', "`"$cp`"", 'forge.mtga.fd.ProfileCheck', "`"$Client`"" -WorkingDirectory $guiDir -RedirectStandardOutput "$dir\profilecheck.log" -RedirectStandardError "$dir\profilecheck.err" -PassThru -WindowStyle Hidden
-    if (-not $pr.WaitForExit(300000)) { Stop-Process -Id $pr.Id -Force; Check 'finishes within 5 min' $false; return }
+    $rec = Register-Owned (Start-Process $JavaExe -ArgumentList '-cp', "`"$cp`"", 'forge.mtga.fd.ProfileCheck', "`"$Client`"" -WorkingDirectory $guiDir -RedirectStandardOutput "$dir\profilecheck.log" -RedirectStandardError "$dir\profilecheck.err" -PassThru -WindowStyle Hidden) 'profilecheck'
+    if (-not $rec.Handle.WaitForExit(300000)) { Stop-Owned $rec; Check 'finishes within 5 min' $false; return }
     $script:cur.Secs = [int]$sw.Elapsed.TotalSeconds
     $o = @(Get-Content "$dir\profilecheck.log")
     Check 'PROFILE CHECK OK' (($o -match '^PROFILE CHECK OK').Count -gt 0) (($o -match '^PROFILE CHECK|  FAIL' | Select-Object -First 3) -join '; ')
@@ -285,8 +350,8 @@ function Run-QueueCheck($name) {
     $dir = "$Out\$name"; New-Item -ItemType Directory -Force $dir | Out-Null
     Write-Host "== $name : play queues and deck format enforcement (headless)"
     $sw = [Diagnostics.Stopwatch]::StartNew()
-    $pr = Start-Process $JavaExe -ArgumentList '-cp', "`"$cp`"", 'forge.mtga.fd.QueueCheck', "`"$Client`"" -WorkingDirectory $guiDir -RedirectStandardOutput "$dir\queuecheck.log" -RedirectStandardError "$dir\queuecheck.err" -PassThru -WindowStyle Hidden
-    if (-not $pr.WaitForExit(300000)) { Stop-Process -Id $pr.Id -Force; Check 'finishes within 5 min' $false; return }
+    $rec = Register-Owned (Start-Process $JavaExe -ArgumentList '-cp', "`"$cp`"", 'forge.mtga.fd.QueueCheck', "`"$Client`"" -WorkingDirectory $guiDir -RedirectStandardOutput "$dir\queuecheck.log" -RedirectStandardError "$dir\queuecheck.err" -PassThru -WindowStyle Hidden) 'queuecheck'
+    if (-not $rec.Handle.WaitForExit(300000)) { Stop-Owned $rec; Check 'finishes within 5 min' $false; return }
     $script:cur.Secs = [int]$sw.Elapsed.TotalSeconds
     $o = @(Get-Content "$dir\queuecheck.log")
     Check 'QUEUE CHECK OK' (($o -match '^QUEUE CHECK OK').Count -gt 0) (($o -match '^QUEUE CHECK|  FAIL' | Select-Object -First 3) -join '; ')
@@ -297,8 +362,8 @@ function Run-AccountCheck($name) {
     $dir = "$Out\$name"; New-Item -ItemType Directory -Force $dir | Out-Null
     Write-Host "== $name : device key + account registration against the coordinator (needs the internet; test players are called 'zztest...')"
     $sw = [Diagnostics.Stopwatch]::StartNew()
-    $pr = Start-Process $JavaExe -ArgumentList '-cp', "`"$cp`"", 'forge.mtga.social.AccountCheck' -WorkingDirectory $guiDir -RedirectStandardOutput "$dir\accountcheck.log" -RedirectStandardError "$dir\accountcheck.err" -PassThru -WindowStyle Hidden
-    if (-not $pr.WaitForExit(120000)) { Stop-Process -Id $pr.Id -Force; Check 'finishes within 2 min' $false; return }
+    $rec = Register-Owned (Start-Process $JavaExe -ArgumentList '-cp', "`"$cp`"", 'forge.mtga.social.AccountCheck' -WorkingDirectory $guiDir -RedirectStandardOutput "$dir\accountcheck.log" -RedirectStandardError "$dir\accountcheck.err" -PassThru -WindowStyle Hidden) 'accountcheck'
+    if (-not $rec.Handle.WaitForExit(120000)) { Stop-Owned $rec; Check 'finishes within 2 min' $false; return }
     $script:cur.Secs = [int]$sw.Elapsed.TotalSeconds
     $o = @(Get-Content "$dir\accountcheck.log")
     Check 'ACCOUNT CHECK OK' (($o -match '^ACCOUNT CHECK OK').Count -gt 0) (($o -match '^ACCOUNT CHECK|  FAIL' | Select-Object -First 3) -join '; ')
@@ -309,18 +374,19 @@ function Run-SocialCheck($name) {
     $dir = "$Out\$name"; New-Item -ItemType Directory -Force $dir | Out-Null
     Write-Host "== $name : two players: invite, accept, presence, block against the coordinator (needs the internet; test players are called 'zztest...')"
     $sw = [Diagnostics.Stopwatch]::StartNew()
-    $pr = Start-Process $JavaExe -ArgumentList '-cp', "`"$cp`"", 'forge.mtga.social.SocialCheck' -WorkingDirectory $guiDir -RedirectStandardOutput "$dir\socialcheck.log" -RedirectStandardError "$dir\socialcheck.err" -PassThru -WindowStyle Hidden
-    if (-not $pr.WaitForExit(180000)) { Stop-Process -Id $pr.Id -Force; Check 'finishes within 3 min' $false; return }
+    $rec = Register-Owned (Start-Process $JavaExe -ArgumentList '-cp', "`"$cp`"", 'forge.mtga.social.SocialCheck' -WorkingDirectory $guiDir -RedirectStandardOutput "$dir\socialcheck.log" -RedirectStandardError "$dir\socialcheck.err" -PassThru -WindowStyle Hidden) 'socialcheck'
+    if (-not $rec.Handle.WaitForExit(180000)) { Stop-Owned $rec; Check 'finishes within 3 min' $false; return }
     $script:cur.Secs = [int]$sw.Elapsed.TotalSeconds
     $o = @(Get-Content "$dir\socialcheck.log")
     Check 'SOCIAL CHECK OK' (($o -match '^SOCIAL CHECK OK').Count -gt 0) (($o -match '^SOCIAL CHECK|  FAIL' | Select-Object -First 3) -join '; ')
 }
 
 # ----------------------------------------------------------------------------------------------------------------- run
-function Wanted($n) { return ($Only.Count -eq 0 -or $Only -contains $n) }
+# $selection came from the pure guard: only explicitly named, validated recipes are here.
+function Wanted($n) { return ($selection.Recipes -contains $n) }
 try {
-    if (-not $SkipClient) { foreach ($k in $recipes.Keys) { if (Wanted $k) { Run-Recipe $k $recipes[$k] } } }
-    if (-not $SkipSelfPlay) {
+    foreach ($k in $recipes.Keys) { if (Wanted $k) { Run-Recipe $k $recipes[$k] } }
+    if ($runSelf) {
         if (Wanted 'sp-default') { Run-SelfPlay 'sp-default' $null }
         foreach ($f in 'Standard', 'Pioneer', 'Modern', 'Brawl') { if (Wanted "sp-$f") { Run-SelfPlay "sp-$f" $f } }
         # Legacy / Vintage / Pauper / Premodern: the built-in decks against each other (Moxen, Workshops, Tron... rather than generated piles)
@@ -328,8 +394,9 @@ try {
         if (Wanted 'sp-pvp') { Run-SelfPlay 'sp-pvp' $null '-Dselfplay.pvp=true' 'SELFPLAY PVP OK' }
         if (Wanted 'sp-pvp-concede') { Run-SelfPlay 'sp-pvp-concede' $null '-Dselfplay.pvp=true -Dselfplay.pvp.concede=true' 'SELFPLAY PVP OK' }
         if (Wanted 'sp-peer') { Run-SelfPlay 'sp-peer' $null '-Dselfplay.peer=true' 'SELFPLAY PEER OK' }
-        if (Wanted 'sp-online') { Run-SelfPlay 'sp-online' $null '-Dselfplay.online=wss://mm.mtga-forge.workers.dev' 'SELFPLAY ONLINE OK' }   # needs the internet (live coordinator)
+        if (Wanted 'sp-online') { Run-SelfPlay 'sp-online' $null '-Dselfplay.online=wss://mm.mtga-forge.workers.dev' 'SELFPLAY ONLINE OK' }   # -AllowOnline required
         # ranked: two zztest accounts in RankedPlay_Standard; needs a LOCAL coordinator with migration 0006 (`npm run db:migrate:local`, `npm run dev` in coordinator\)
+        # -AllowOnline required: creates records on that coordinator
         if (Wanted 'sp-ranked') { Run-SelfPlay 'sp-ranked' $null '-Dselfplay.online=ws://127.0.0.1:8787 -Dselfplay.ranked=true' 'SELFPLAY ONLINE OK' }
         if (Wanted 'sp-accounts') { Run-AccountCheck 'sp-accounts' }
         if (Wanted 'sp-social') { Run-SocialCheck 'sp-social' }
@@ -337,12 +404,7 @@ try {
         if (Wanted 'sp-queues') { Run-QueueCheck 'sp-queues' }
     }
 } finally {
-    Stop-Ours
-    # decks the menu recipes created stay out of the user's data dir
-    if (Test-Path $deckDir) {
-        # (the starter decks "Forge: ..." are seeded by the first server start on a fresh data dir: they belong to the user, keep them)
-        Get-ChildItem $deckDir -Filter *.json | Where-Object { $decksBefore -notcontains $_.Name -and (Get-Content $_.FullName -Raw | ConvertFrom-Json).Summary.Name -notlike 'Forge: *' } | Remove-Item -Force
-    }
+    Stop-All-Owned
 }
 
 # ---------------------------------------------------------------------------------------------------------------- table

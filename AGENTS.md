@@ -26,7 +26,7 @@ tools\gen-protos.ps1 [-ManagedDir <MTGA_Data\Managed>] [-Docs]   # protocol sche
 tools\decompile.ps1 [-Assemblies Core,SharedClientCore]            # decompiled reference into docs\decompiled
 tools\forge-patch.ps1 -Target client [-BuildServer]                # (re)build the patched copy
 tools\play.ps1                                                     # build + start server and client
-tools\verify.ps1 -SkipClient [-Only <recipe>]                      # headless checks
+tools\verify.ps1 -Only <recipe[,recipe...]> [-SkipClient]           # validated checks; -AllowOnline for coordinator recipes
 cd coordinator; npm run dev; npm test                              # coordinator locally
 ```
 
