@@ -27,6 +27,12 @@ function Get-ForgeBuildProvenance {
     param([string]$Wrapper, [string]$Forge, [string]$EngineJar, [string]$OriginalCore)
     $wrapperCheckout = Get-ForgeCheckout $Wrapper
     if (-not $wrapperCheckout) { throw 'Cannot identify the wrapper checkout.' }
+    if (-not (Test-Path -LiteralPath $EngineJar -PathType Leaf)) {
+        throw "Engine JAR required for build provenance is missing: $EngineJar"
+    }
+    if (-not (Test-Path -LiteralPath $OriginalCore -PathType Leaf)) {
+        throw "Original client assembly required for build provenance is missing: $OriginalCore"
+    }
     $forgeCheckout = Get-ForgeCheckout $Forge
     $forgeCommit = $null
     if ($forgeCheckout) { $forgeCommit = $forgeCheckout.commit }
